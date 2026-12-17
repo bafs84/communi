@@ -61,6 +61,25 @@ def test_internal_endpoints_require_service_token(tmp_path) -> None:
     ).json() == {"status": "ok"}
 
 
+def test_billing_preview_requires_token_but_no_stored_project_or_tariff(tmp_path) -> None:
+    client = _client(tmp_path)
+    manifest = {
+        "operation": "billing-preview",
+        "files": [{"id": "one", "original_filename": "one.xlsx", "upload_kind": "billing"}],
+    }
+    form = {
+        "data": {"manifest": json.dumps(manifest)},
+        "files": {"files": ("one.xlsx", _ckw_csv(contract="Werk", column="Energieverbrauch (kWh)",
+                                                  values=[1, 2]), "application/octet-stream")},
+    }
+    assert client.post("/internal/v1/execute", **form).status_code == 401
+    response = client.post("/internal/v1/execute", headers={"Authorization": "Bearer test-token"}, **form)
+    assert response.status_code == 200
+    assert response.json()["meters"][0]["role"] == "consumer"
+    assert response.json()["issues"]
+    assert not list(tmp_path.glob("**/*.duckdb"))
+
+
 def test_stateless_summary_preserves_external_project_and_file_ids(tmp_path) -> None:
     client = _client(tmp_path)
     manifest = {

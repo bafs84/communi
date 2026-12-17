@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from decimal import Decimal
 from typing import Annotated
@@ -42,6 +43,7 @@ from .portal_vzev_word_report import create_vzev_word_report
 from .portal_word_report import create_project_word_report
 from .vzev_simulation import DEFAULT_VZEV_SIMULATION_TARIFF_YEAR
 from .vzev_invoice_bundle import InvoiceSource, create_invoice_batch
+from .vzev_meter_import import preview_billing
 
 
 class PortalSettings(BaseSettings):
@@ -92,9 +94,21 @@ def create_app(settings: PortalSettings | None = None) -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.post("/api/vzev/invoices/preview")
+    async def vzev_preview(
+        csv_file: Annotated[list[UploadFile], File()],
+        meter_import: Annotated[str | None, Form()] = None,
+    ):
+        try:
+            sources = [InvoiceSource(await file.read(), file.filename or "vzev.csv") for file in csv_file]
+            return preview_billing(sources, json.loads(meter_import) if meter_import else None)
+        except ValueError as exc:
+            raise _http_error(exc) from exc
+
     @app.post("/api/vzev/invoices")
     async def vzev_invoices(
         csv_file: Annotated[list[UploadFile], File()],
+        meter_import: Annotated[str | None, Form()] = None,
         issuer: Annotated[str, Form()] = "vZEV",
         invoice_date: Annotated[str | None, Form()] = None,
         payment_terms: Annotated[str, Form()] = "",
@@ -126,6 +140,7 @@ def create_app(settings: PortalSettings | None = None) -> FastAPI:
             ]
             bundle = create_invoice_batch(
                 csv_files=sources,
+                meter_import=json.loads(meter_import) if meter_import else None,
                 issuer=issuer,
                 invoice_date=invoice_date,
                 payment_terms=payment_terms,

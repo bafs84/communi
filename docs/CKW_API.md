@@ -99,7 +99,7 @@ auf 50 MiB; individuelle Serverlimits stehen in `/capabilities`.
 Operationen: `summary`, `timeseries`, `plants`, `calculation`, `residual-solar`,
 `optimization`, `battery-placements`, `load-shifting`, `vzev-simulation`,
 `vzev-simulation-csv`, `vzev-tariff-comparison-csv`, `leg-word-report`,
-`vzev-word-report`, `excel-export`, `billing-invoices`.
+`vzev-word-report`, `excel-export`, `billing-preview`, `billing-invoices`.
 Parameter entsprechen dem CKW-Arbeitsbereich und werden unter `parameters`
 übergeben, z. B. `tariffYear`, `networkDiscount`, `legEnergyPriceRpPerKwh`,
 `fixedPvTariffRpPerKwh`, `kind`, `resolution`. Für `billing-invoices` ist bei jedem
@@ -128,7 +128,91 @@ gewählt“. „CKW-Kostenanteil“ bezeichnet die Bezugskosten inklusive MWST u
 Rundung; Rückliefergutschriften werden separat berücksichtigt. Bestehende
 Exporte bleiben erhalten; neue Berechnungen erzeugen neue Ergebnisse.
 
-Fehler: `400` ungültige Eingabe, `401` fehlender/ungültiger/abgelaufener/
+## vZEV aus CKW-Einzelzählern abrechnen
+
+Die bisherigen Monatsdateien mit sechs Kopfzeilen bleiben unverändert verwendbar.
+Alternativ alle «15-Minuten Werte» eines vZEV für ein Kalenderjahr gemeinsam
+auswählen. Je Zählpunkt wird genau eine Datei erwartet. Entscheidend ist der
+CSV-Inhalt, auch bei der Endung `.xlsx`. Echte Excel-Arbeitsmappen und
+Auswahlen mit beiden Exporttypen werden abgewiesen.
+
+1. Alle Dateien in ein eigenes Projekt als `billing` hochladen und
+   `billing-preview` mit leeren Parametern aufrufen. Die Operation benötigt
+   `calculate` und erstellt kein Ergebnis im Projekt. Beim bisherigen Format
+   meldet sie `format: "monthly"`. Dessen fachliche Prüfung erfolgt beim Erstellen.
+2. Bei `format: "meters"` jeden Vorschlag in `meters` prüfen. Die `id` ist der
+   SHA-256-Hash der Originaldatei. Die Werte aus `choices` sind je Messrichtung
+   zulässig. Zur erneuten Vorschau `meterImport.roles` als vollständiges
+   Objekt mit je einer Rolle je ID übergeben. Die Reihenfolge ist unerheblich.
+3. In `months` nur Monate mit `eligible: true` auswählen. Geänderte Rollen
+   erfordern eine erneute Bilanzprüfung. Mit `billing-invoices` die vollständige
+   Zuordnung, die gewählten Monate und `confirmed: true` neben der bestätigten
+   Tarifklasse übermitteln. Die Engine berechnet alle Prüfungen aus den
+   Originaldateien erneut. Der Monatsindex enthält das Prüfprotokoll unter
+   `meter_import`.
+
+Beispiel für die Parameterdatei des Clients. Die Platzhalter durch die vollständigen
+Datei-IDs aus der Vorschau ersetzen und alle weiteren Zähler ergänzen.
+
+```json
+{
+  "tariffTier": "gt_50000",
+  "meterImport": {
+    "roles": {
+      "<ID Verbrauch>": "consumer",
+      "<ID Erzeugung>": "production",
+      "<ID vZEV-Bezug>": "grid_import",
+      "<ID vZEV-Einspeisung>": "grid_export"
+    },
+    "periods": ["2026-02"],
+    "confirmed": true
+  }
+}
+```
+
+```bash
+python3 scripts/communi-api.py run PROJECT_UUID billing-preview
+python3 scripts/communi-api.py run PROJECT_UUID billing-preview --parameters @/privat/auswahl.json
+python3 scripts/communi-api.py run PROJECT_UUID billing-invoices --parameters @/privat/auswahl.json --output /privat/rechnungen.zip
+```
+
+Für die Weboberfläche nimmt `POST /api/vzev/invoices/preview` dieselben
+Multipart-Felder `csv_file` wie die Rechnungserstellung entgegen. Die Vorschau
+speichert kein Projekt. Beide Formulare akzeptieren `meter_import` als
+JSON-Text mit dem Inhalt von `meterImport`. Erst die Rechnungserstellung
+speichert alle mitgesendeten Dateien einschliesslich ausgeschlossener Zählpunkte
+nach den [geltenden Speicherregeln](PRIVACY_AND_DATA_LIFECYCLE.md).
+
+| Rolle | Behandlung |
+| --- | --- |
+| `consumer` | Teilnehmer mit eigener Rechnung |
+| `auxiliary` | PV-Eigenbedarf als separater Verbraucher mit eigener Rechnung |
+| `production` | Gesamtproduktion einer PV-Anlage, auch bei der Spaltenüberschrift «Rücklieferung» |
+| `grid_import` | Einmaliger Netzbezug der Gemeinschaft |
+| `grid_export` | Einmalige Netzeinspeisung der Gemeinschaft, auch bei der Spaltenüberschrift «Produktion» |
+| `export_check` | Vergleich gegen die Netzeinspeisung in gemeinsamen Intervallen, ohne zusätzliche Gutschrift |
+| `exclude` | Aus der Berechnung und der automatischen Zähleranzahl herausnehmen |
+| `unassigned` | Manuell zuordnen, bevor eine Rechnung erstellt werden kann |
+
+Ein Einzelausschluss wird vorgeschlagen, wenn der Verbrauch genau die
+Abweichung in allen vergleichbaren Viertelstunden erklärt. Auch reine
+Nullreihen sind zu prüfen. Die mathematische Bilanz allein belegt keine
+vertragliche Zugehörigkeit. Prüfe insbesondere, ob der PV-Eigenbedarf eine
+eigene Rechnung erhalten soll und welche Messungen CKW verrechnet.
+
+Die Einzeldateien enthalten Intervallanfänge in Schweizer Ortszeit. Die
+Rechnungslogik erhält die zugehörigen Intervallenden. Leere Felder und `-`
+gelten als fehlend. Netzbezug und Einspeisung müssen getrennt zur Differenz
+zwischen Last und Produktion passen. Fehlende oder abweichende Messwerte
+sperren den betroffenen Monat. Blindenergie wird separat abgeglichen.
+Bei einer einzigen 02-Uhr-Stunde am Winterzeitwechsel warnt die Vorschau.
+Fällt eine relevante Leistungsspitze oder Produktion in diese Stunde, bleibt
+der Monat gesperrt. Bei fehlendem Rückliefertarif den Satz laut CKW manuell
+eintragen. Er gilt wie bisher für alle Monate des Aufrufs.
+
+## HTTP-Fehler
+
+`400` ungültige Eingabe, `401` fehlender/ungültiger/abgelaufener/
 widerrufener Schlüssel, `403` fehlendes Recht oder Projektbindung verletzt,
 `404` unbekannte oder fremde Ressource, `413` Größenlimit, `507` Kontingent,
 `502` Berechnungsengine nicht verfügbar.

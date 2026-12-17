@@ -581,6 +581,7 @@ pub(crate) fn router(state: CkwState) -> Router {
             "/api/projects/:project_id/:operation",
             get(compatibility_operation),
         )
+        .route("/api/vzev/invoices/preview", post(billing_preview))
         .route("/api/vzev/invoices", post(billing_invoices))
         .with_state(state)
         .merge(api_keys::router(keys.clone()))
@@ -598,7 +599,7 @@ async fn capabilities(State(state): State<CkwState>, headers: AccessHeaders) -> 
         "upload_kinds": ["solar", "consumption", "zev", "billing"],
         "max_file_bytes": state.max_file_bytes,
         "max_request_bytes": state.request_body_limit(),
-        "operations": ["summary", "timeseries", "plants", "calculation", "residual-solar", "optimization", "battery-placements", "load-shifting", "vzev-simulation", "vzev-simulation-csv", "vzev-tariff-comparison-csv", "leg-word-report", "vzev-word-report", "excel-export", "billing-invoices"],
+        "operations": ["summary", "timeseries", "plants", "calculation", "residual-solar", "optimization", "battery-placements", "load-shifting", "vzev-simulation", "vzev-simulation-csv", "vzev-tariff-comparison-csv", "leg-word-report", "vzev-word-report", "excel-export", "billing-preview", "billing-invoices"],
         "scopes": ["read", "write", "calculate", "delete"]
     })))
 }
@@ -1777,7 +1778,10 @@ async fn versioned_operation(
     if !input.parameters.is_object() && !input.parameters.is_null() {
         return Err(CkwError::BadRequest("parameters must be a JSON object".into()));
     }
-    let operation = engine_operation_name(&operation).ok_or(CkwError::NotFound)?;
+    let operation = match operation.as_str() {
+        "billing-preview" => "billing-preview",
+        other => engine_operation_name(other).ok_or(CkwError::NotFound)?,
+    };
     run_operation(&state, headers, parse_uuid(&project_id)?, operation, input.parameters).await
 }
 
@@ -1788,7 +1792,7 @@ async fn run_operation(
     operation: &str,
     parameters: Value,
 ) -> Result<Response, CkwError> {
-    let actor = actor_from_headers(state, &headers, operation_creates_artifact(operation)).await?;
+    let actor = actor_from_headers(state, &headers, operation_creates_artifact(operation) || operation == "billing-preview").await?;
     if operation == "billing-invoices" {
         require_billing_tariff(parameters.get("tariffTier"))?;
     }
@@ -2206,13 +2210,11 @@ fn require_billing_tariff(value: Option<&Value>) -> Result<(), CkwError> {
     }
 }
 
-async fn billing_invoices(
-    State(state): State<CkwState>,
-    headers: AccessHeaders,
+async fn read_billing_upload(
+    state: &CkwState,
     mut multipart: Multipart,
-) -> Result<Response, CkwError> {
-    let actor = actor_from_headers(&state, &headers, true).await?;
-    let mut uploaded = Vec::<(String, String, Vec<u8>)>::new();
+) -> Result<(Vec<EngineFile>, Map<String, Value>), CkwError> {
+    let mut uploaded = Vec::new();
     let mut parameters = Map::new();
     while let Some(field) = multipart
         .next_field()
@@ -2227,22 +2229,60 @@ async fn billing_invoices(
             if bytes.is_empty() || bytes.len() > state.max_file_bytes {
                 return Err(CkwError::PayloadTooLarge);
             }
-            uploaded.push((filename, media_type, bytes.to_vec()));
+            uploaded.push(EngineFile {
+                id: Uuid::new_v4(),
+                original_filename: filename,
+                upload_kind: "billing".into(),
+                media_type,
+                bytes: bytes.to_vec(),
+            });
         } else {
             let value = field.text().await.map_err(|_| CkwError::BadRequest("invalid form value".to_string()))?;
             let key = billing_parameter_name(&field_name);
-            let parsed = match value.as_str() {
-                "true" => Value::Bool(true),
-                "false" => Value::Bool(false),
+            let parsed = match (key, value.as_str()) {
+                ("meterImport", _) => serde_json::from_str::<Value>(&value)
+                    .ok().filter(Value::is_object)
+                    .ok_or_else(|| CkwError::BadRequest("Ungültige Zählerzuordnung.".into()))?,
+                (_, "true") => Value::Bool(true),
+                (_, "false") => Value::Bool(false),
                 _ => Value::String(value),
             };
             parameters.insert(key.to_string(), parsed);
         }
     }
-    require_billing_tariff(parameters.get("tariffTier"))?;
     if uploaded.is_empty() {
         return Err(CkwError::BadRequest("at least one billing CSV is required".to_string()));
     }
+    Ok((uploaded, parameters))
+}
+
+async fn billing_preview(
+    State(state): State<CkwState>,
+    headers: AccessHeaders,
+    multipart: Multipart,
+) -> Result<Response, CkwError> {
+    actor_from_headers(&state, &headers, true).await?;
+    let (files, parameters) = read_billing_upload(&state, multipart).await?;
+    // No project, uploads or results are saved for a preview.
+    let preview = EngineProject {
+        id: Uuid::nil(),
+        name: String::new(),
+        municipality: String::new(),
+        config: json!({}),
+        files,
+    };
+    let result = execute_engine(&state, &preview, "billing-preview", Value::Object(parameters)).await?;
+    Ok(json_bytes_response(result.body))
+}
+
+async fn billing_invoices(
+    State(state): State<CkwState>,
+    headers: AccessHeaders,
+    multipart: Multipart,
+) -> Result<Response, CkwError> {
+    let actor = actor_from_headers(&state, &headers, true).await?;
+    let (uploaded, parameters) = read_billing_upload(&state, multipart).await?;
+    require_billing_tariff(parameters.get("tariffTier"))?;
     let invoice_date = parameters.get("invoiceDate").and_then(Value::as_str).unwrap_or("today");
     let project = create_project_for_actor(
         &state,
@@ -2258,17 +2298,20 @@ async fn billing_invoices(
     .await?;
     let project_id = parse_uuid(&project.project_id)?;
     let generated = async {
-        for (filename, media_type, bytes) in uploaded {
-            store_project_file(
+        for file in uploaded {
+            let (_, duplicate) = store_project_file(
                 &state,
                 &actor,
                 project_id,
-                &filename,
+                &file.original_filename,
                 "billing",
-                &media_type,
-                bytes,
+                &file.media_type,
+                file.bytes,
             )
             .await?;
+            if duplicate {
+                return Err(CkwError::BadRequest("Eine Datei wurde mehrfach ausgewählt.".into()));
+            }
         }
         let engine_project = load_engine_project(&state, &actor, project_id).await?;
         let engine = execute_engine(
@@ -2305,6 +2348,7 @@ async fn billing_invoices(
 
 fn billing_parameter_name(value: &str) -> &str {
     match value {
+        "meter_import" => "meterImport",
         "invoice_date" => "invoiceDate",
         "payment_terms" => "paymentTerms",
         "invoice_prefix" => "invoicePrefix",
@@ -2442,6 +2486,57 @@ mod tests {
         for value in [json!("lt_50000"), json!("gt_50000")] {
             assert!(require_billing_tariff(Some(&value)).is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn meter_preview_checks_csrf_and_forwards_roles_without_saving_a_project() {
+        let root = std::env::temp_dir().join(format!("communi-preview-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut state = persistent_test_state(&root).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        state.engine_url = format!("http://{}", listener.local_addr().unwrap());
+        let engine = Router::new().route("/internal/v1/execute", post(|mut body: Multipart| async move {
+            let mut manifest = Value::Null;
+            let mut files = 0;
+            while let Some(field) = body.next_field().await.unwrap() {
+                if field.name() == Some("manifest") {
+                    manifest = serde_json::from_str(&field.text().await.unwrap()).unwrap();
+                } else if field.name() == Some("files") {
+                    files += 1;
+                }
+            }
+            assert_eq!(manifest["operation"], "billing-preview");
+            assert_eq!(manifest["parameters"]["meterImport"]["roles"]["test"], "consumer");
+            assert_eq!(files, 2);
+            Json(json!({"format": "meters"}))
+        }));
+        let engine_task = tokio::spawn(async move { axum::serve(listener, engine).await.unwrap() });
+        let response = create_guest_session(State(state.clone()), AccessHeaders::default()).await.unwrap();
+        let cookie = response.headers().get(SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_owned();
+        let session = response_json(response).await;
+        let app = router(state.clone());
+        let body = concat!(
+            "--billing\r\nContent-Disposition: form-data; name=\"csv_file\"; filename=\"one.csv\"\r\n\r\nfirst\r\n",
+            "--billing\r\nContent-Disposition: form-data; name=\"csv_file\"; filename=\"two.xlsx\"\r\n\r\nsecond\r\n",
+            "--billing\r\nContent-Disposition: form-data; name=\"meter_import\"\r\n\r\n",
+            "{\"roles\":{\"test\":\"consumer\"}}\r\n--billing--\r\n",
+        );
+        for (token, expected) in [("wrong", StatusCode::UNAUTHORIZED), (session["csrfToken"].as_str().unwrap(), StatusCode::OK)] {
+            let response = app.clone().oneshot(axum::http::Request::builder()
+                .method("POST").uri("/api/vzev/invoices/preview")
+                .header(COOKIE, &cookie).header(CSRF_HEADER, token)
+                .header(CONTENT_TYPE, "multipart/form-data; boundary=billing")
+                .body(Body::from(body)).unwrap()).await.unwrap();
+            assert_eq!(response.status(), expected);
+            if expected == StatusCode::OK {
+                assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+                assert_eq!(response_json(response).await["format"], "meters");
+            }
+            assert!(state.guests.lock().await.values().all(|guest| guest.projects.is_empty()));
+        }
+        engine_task.abort();
+        state.db.close().await;
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

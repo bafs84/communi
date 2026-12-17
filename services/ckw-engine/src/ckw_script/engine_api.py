@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from dataclasses import dataclass
 from decimal import Decimal
@@ -7,6 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Request, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -41,6 +43,7 @@ from .portal_municipalities import list_municipalities
 from .portal_vzev_word_report import create_vzev_word_report
 from .portal_word_report import create_project_word_report
 from .vzev_invoice_bundle import InvoiceSource, create_invoice_batch
+from .vzev_meter_import import preview_billing
 from .vzev_simulation import DEFAULT_VZEV_SIMULATION_TARIFF_YEAR
 
 
@@ -445,8 +448,11 @@ def _run_billing_operation(
         InvoiceSource(content=content, original_filename=metadata.original_filename)
         for metadata, content in uploads
     ]
+    if manifest.operation == "billing-preview":
+        return _json_result(preview_billing(sources, p.get("meterImport")))
     bundle = create_invoice_batch(
         csv_files=sources,
+        meter_import=p.get("meterImport"),
         issuer=str(p.get("issuer", "vZEV")),
         invoice_date=p.get("invoiceDate") or None,
         payment_terms=str(p.get("paymentTerms", "")),
@@ -483,6 +489,8 @@ def create_engine_app(settings: EngineSettings | None = None) -> FastAPI:
     Path(settings.tmp_dir).mkdir(parents=True, exist_ok=True)
     Path(settings.pv_plant_cache_path).parent.mkdir(parents=True, exist_ok=True)
     app = FastAPI(title="Communi CKW calculation engine", version="1.0.0")
+    # Retain the single-worker memory bound while keeping health checks responsive.
+    billing_slot = asyncio.Semaphore(1)
 
     @app.middleware("http")
     async def track_errors(request: Request, call_next):
@@ -526,8 +534,9 @@ def create_engine_app(settings: EngineSettings | None = None) -> FastAPI:
                 (metadata, await upload.read())
                 for metadata, upload in zip(parsed.files, received_files, strict=True)
             ]
-            if parsed.operation == "billing-invoices":
-                return _run_billing_operation(manifest=parsed, uploads=uploads)
+            if parsed.operation in ("billing-invoices", "billing-preview"):
+                async with billing_slot:
+                    return await run_in_threadpool(_run_billing_operation, manifest=parsed, uploads=uploads)
             with tempfile.TemporaryDirectory(dir=settings.tmp_dir, prefix="request-") as temp_dir:
                 project = _materialize_project(
                     manifest=parsed,

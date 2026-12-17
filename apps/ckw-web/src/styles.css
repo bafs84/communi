@@ -363,14 +363,79 @@ h3 {
 }
 
 .billingFileRow {
+  border: 0;
   border-bottom: 1px solid #e1e7e3;
-  padding-bottom: 18px;
+  margin: 0;
+  min-width: 0;
+  padding: 0 0 18px;
+  overflow-wrap: anywhere;
 }
+
+.billingFileRow legend { font-weight: 700; padding: 0 0 10px; }
+.billingFileRow summary { cursor: pointer; color: #154892; font-size: .9rem; }
+.billingFileRow > :not(legend, .billingFileInput) { margin-top: 14px; }
 
 .billingFileInput {
   justify-content: center;
   min-height: 58px;
+  position: relative;
   width: 100%;
+}
+
+.billingFileInput input {
+  cursor: pointer;
+  display: block;
+  inset: 0;
+  opacity: 0;
+  position: absolute;
+  width: 100%;
+}
+
+.billingFileInput:focus-within { outline: 3px solid #0254d8; outline-offset: 2px; }
+.meterReview, .meterStart, .meterDecision { display: grid; gap: 12px; font-size: .9rem; line-height: 1.5; }
+.meterReview h3 { margin-top: 10px; }
+.meterReview > p, .meterStart p { color: #3f3f46; }
+.meterReview button, .meterStart button { justify-self: start; }
+.meterList { border-top: 1px solid #e4e4e7; }
+.meterLine {
+  align-items: center;
+  border-bottom: 1px solid #e4e4e7;
+  display: grid;
+  gap: 8px 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) minmax(225px, .8fr);
+  padding: 14px 0;
+}
+.meterLine small { color: #52525b; display: block; font-size: .8rem; }
+.meterLine select { background: white; border-color: #a1a1aa; color: #18181b; min-width: 0; width: 100%; }
+.meterNote { color: #854d0e; font-size: .85rem; grid-column: 1 / -1; }
+.meterIssue { color: #991b1b; }
+.meterMonth { background: #f8fafc; border: 1px solid #d4d4d8; border-radius: 12px; display: grid; gap: 6px; padding: 14px; }
+.meterMonth:has(input:checked), .meterConfirm { background: #eff6ff; border-color: #93c5fd; }
+.meterMonth.blocked { background: #fafafa; }
+.meterMonth label, .meterConfirm {
+  align-items: center;
+  color: #18181b;
+  flex-direction: row;
+  flex-wrap: wrap;
+  font-size: .95rem;
+  gap: 10px;
+}
+.meterMonth label span { color: #52525b; font-size: .85rem; margin-left: auto; }
+.meterConfirm { border-radius: 12px; flex-wrap: nowrap; padding: 14px; }
+.meterReview input[type="checkbox"] {
+  accent-color: #0254d8;
+  flex-shrink: 0;
+  height: 18px;
+  margin: 0;
+  min-height: 0;
+  width: 18px;
+}
+.meterTotals { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); margin: 6px 0; }
+.meterTotals b { display: block; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .meterLine { grid-template-columns: minmax(0, 1fr); }
+  .meterLine select { font-size: 1rem; }
+  .meterReview button, .meterStart button { justify-self: stretch; }
 }
 
 .billingSelectedFiles {

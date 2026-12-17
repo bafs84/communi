@@ -1,6 +1,8 @@
 import { reportError } from "./observability";
 import { FormEvent, useEffect, useState } from "react";
-import { Download, PlugZap, Upload } from "lucide-react";
+import { Download, PlugZap } from "lucide-react";
+import { BillingFiles } from "./BillingFiles";
+import type { BillingSelection } from "./billingImport";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
 import type { Workspace } from "./workspaceRouting";
 import { apiFetch } from "./access";
@@ -29,7 +31,7 @@ function todayIso(): string {
 }
 
 export function BillingWorkspace({ onNavigate, onGenerated }: BillingWorkspaceProps) {
-  const [csvFiles, setCsvFiles] = useState<File[]>([]);
+  const [selection, setSelection] = useState<BillingSelection | null>(null);
   const [issuer, setIssuer] = useState("vZEV");
   const [invoiceDate, setInvoiceDate] = useState(todayIso());
   const [paymentTerms, setPaymentTerms] = useState("Zahlbar gemäss vZEV-Vereinbarung");
@@ -78,14 +80,15 @@ export function BillingWorkspace({ onNavigate, onGenerated }: BillingWorkspacePr
 
   async function generateInvoices(event: FormEvent) {
     event.preventDefault();
-    if (csvFiles.length === 0 || !tariffTier) return;
+    if (!selection || !tariffTier || busy) return;
 
     setBusy(true);
     setError("");
     setSuccess("");
     try {
       const body = new FormData();
-      csvFiles.forEach((csvFile) => body.append("csv_file", csvFile));
+      selection.files.forEach((file) => body.append("csv_file", file));
+      if (selection.meterImport) body.append("meter_import", JSON.stringify(selection.meterImport));
       body.append("issuer", issuer);
       body.append("invoice_date", invoiceDate);
       body.append("payment_terms", paymentTerms);
@@ -108,7 +111,8 @@ export function BillingWorkspace({ onNavigate, onGenerated }: BillingWorkspacePr
       const disposition = response.headers.get("Content-Disposition") ?? "";
       const filename = disposition.match(/filename="([^"]+)"/)?.[1] ?? "vzev-rechnungen.zip";
       const invoiceCount = response.headers.get("X-Invoice-Count") ?? "";
-      const periodCount = response.headers.get("X-Period-Count") ?? String(csvFiles.length);
+      const periodCount = response.headers.get("X-Period-Count")
+        ?? String(selection.meterImport?.periods.length ?? selection.files.length);
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
       link.href = url;
@@ -151,7 +155,7 @@ export function BillingWorkspace({ onNavigate, onGenerated }: BillingWorkspacePr
 
         <div className="workspaceHint">
           <strong>Mehrere Monate, getrennte Rechnungen</strong>
-          <span>Die CKW-Monatsexporte werden geprüft und je Periode und Teilnehmer in DOCX-Dateien umgewandelt.</span>
+          <span>Aus CKW-Monatsexporten oder einzelnen Zählerdateien entsteht pro Monat und Teilnehmer eine Word-Rechnung.</span>
         </div>
       </aside>
 
@@ -186,42 +190,21 @@ export function BillingWorkspace({ onNavigate, onGenerated }: BillingWorkspacePr
         ) : null}
 
         <section className="panel billingIntro">
-          <h2>CKW-Monatsdateien verarbeiten</h2>
+          <h2>Monatsexporte oder Einzelzähler</h2>
           <p>
-            Lade eine oder mehrere Dateien aus dem Format <code>data/vzev/</code> hoch. Der Download enthält je
-            Monat separat editierbare Word-Rechnungen, eine visuelle Gemeinschaftsübersicht und eine
-            JSON-Kontrolldatei. Bei mehreren Monaten wird zusätzlich eine Teilnehmerübersicht über den gesamten
-            Zeitraum erstellt.
+            Wähle die bisherigen vZEV-Monatsdateien oder alle CKW-Exporte «15-Minuten Werte» eines vZEV
+            aus demselben Jahr. Bei Einzelzählern brauchst du alle Verbraucher, die PV-Produktion sowie
+            Netzbezug und Einspeisung der Gemeinschaft. Auch CSV-Text mit der Endung .xlsx wird erkannt.
+            Die ZIP-Datei enthält Word-Rechnungen, Gemeinschaftsübersichten und die Kontrolldaten als JSON.
           </p>
         </section>
 
         <form className="panel billingForm" onSubmit={generateInvoices}>
-          <div className="billingFileRow">
-            <label className="fileInput billingFileInput">
-              <Upload size={18} />
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                multiple
-                onChange={(event) => {
-                  setCsvFiles(Array.from(event.target.files ?? []));
-                  setTariffTier("");
-                }}
-              />
-              <span>
-                {csvFiles.length > 0
-                  ? `${csvFiles.length} ${csvFiles.length === 1 ? "Monatsdatei" : "Monatsdateien"} ausgewählt`
-                  : "Monatliche vZEV-CSV-Dateien wählen"}
-              </span>
-            </label>
-            {csvFiles.length > 0 ? (
-              <ul className="billingSelectedFiles" aria-label="Ausgewählte Monatsdateien">
-                {csvFiles.map((file, index) => (
-                  <li key={`${file.name}-${file.size}-${file.lastModified}-${index}`}>{file.name}</li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
+          <BillingFiles busy={busy} onReady={setSelection} onChoose={() => {
+            setTariffTier("");
+            setError("");
+            setSuccess("");
+          }} />
 
           <div className="billingGrid">
             <label>
@@ -346,7 +329,7 @@ export function BillingWorkspace({ onNavigate, onGenerated }: BillingWorkspacePr
                 Gemeinschaft bleibt bei allen Varianten gleich; nur die interne Aufteilung ändert sich.
               </p>
             </div>
-            <button type="submit" disabled={csvFiles.length === 0 || !tariffTier || busy}>
+            <button type="submit" disabled={!selection || !tariffTier || busy}>
               <Download size={16} />
               {busy ? "Monats-Batch wird erstellt..." : "Editierbare Rechnungen herunterladen"}
             </button>

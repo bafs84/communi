@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from .vzev_invoice import DEFAULT_VAT_RATE, calculate_vzev_invoices, parse_vzev_csv
+from .vzev_invoice import DEFAULT_VAT_RATE, ParsedVzevCsv, calculate_vzev_invoices, parse_vzev_csv
+from .vzev_meter_import import InvoiceSource, review_meters, single_meter_batch
 from .billing_tariff import require_invoice_tariff_tier
 from .vzev_invoice_documents import (
     _build_pv_tariff_config,
@@ -34,12 +35,6 @@ class InvoiceBundle:
 
 
 @dataclass(frozen=True)
-class InvoiceSource:
-    content: bytes
-    original_filename: str
-
-
-@dataclass(frozen=True)
 class InvoiceBatchBundle:
     content: bytes
     filename: str
@@ -53,8 +48,9 @@ class InvoiceBatchBundle:
 
 def create_invoice_bundle(
     *,
-    csv_content: bytes,
+    csv_content: bytes | None,
     original_filename: str,
+    prepared: tuple[ParsedVzevCsv, dict[str, Any]] | None = None,
     issuer: str = "vZEV",
     invoice_date: str | None = None,
     payment_terms: str = "Zahlbar gemäss vZEV-Vereinbarung",
@@ -78,16 +74,18 @@ def create_invoice_bundle(
     """Create a ZIP containing one editable DOCX invoice per participant."""
 
     tariff_tier = require_invoice_tariff_tier(tariff_tier)
-    if not csv_content:
+    if not csv_content and prepared is None:
         raise ValueError("Die hochgeladene CSV-Datei ist leer.")
 
     safe_source_name = Path(original_filename).name or "vzev.csv"
     with TemporaryDirectory(prefix="ckw-vzev-") as temporary_directory:
         temporary_path = Path(temporary_directory)
-        source_path = temporary_path / safe_source_name
-        source_path.write_bytes(csv_content)
-
-        parsed = parse_vzev_csv(source_path)
+        if prepared is None:
+            source_path = temporary_path / safe_source_name
+            source_path.write_bytes(csv_content)
+            parsed = parse_vzev_csv(source_path)
+        else:
+            parsed = prepared[0]
         tariff_year = year or int(parsed.dataframe["timestamp"].dt.year.mode().iloc[0])
         pv_tariff = _build_pv_tariff_config(
             year=tariff_year,
@@ -146,6 +144,8 @@ def create_invoice_bundle(
         )
         index_path = target_directory / "_index.json"
         index = json.loads(index_path.read_text(encoding="utf-8"))
+        if prepared is not None:
+            index["meter_import"] = prepared[1]
         index.update(
             {
                 "community_overview": str(Path(target_directory.name) / overview_filename),
@@ -172,6 +172,7 @@ def create_invoice_bundle(
 def create_invoice_batch(
     *,
     csv_files: Sequence[InvoiceSource],
+    meter_import: dict[str, Any] | None = None,
     issuer: str = "vZEV",
     invoice_date: str | None = None,
     payment_terms: str = "Zahlbar gemäss vZEV-Vereinbarung",
@@ -223,12 +224,23 @@ def create_invoice_batch(
         "ckw_invoice_rounding": ckw_invoice_rounding,
     }
 
-    for source in csv_files:
-        source_name = Path(source.original_filename).name or "vzev.csv"
+    # Recompute the review from the actual uploaded bytes. A preview response
+    # or a previous project's configuration is never an authorization to bill.
+    inputs: list[tuple[str, bytes | None, tuple[ParsedVzevCsv, dict[str, Any]] | None]]
+    if single_meter_batch(csv_files):
+        review = review_meters(csv_files, meter_import)
+        inputs = [(item[0].path.name, None, item) for item in review.selected(meter_import)]
+    else:
+        if meter_import is not None:
+            raise ValueError("Die Zählerzuordnung passt nicht zu einem vZEV-Monatsexport.")
+        inputs = [(Path(s.original_filename).name or "vzev.csv", s.content, None) for s in csv_files]
+
+    for source_name, content, prepared in inputs:
         try:
             bundle = create_invoice_bundle(
-                csv_content=source.content,
+                csv_content=content,
                 original_filename=source_name,
+                prepared=prepared,
                 **shared_arguments,
             )
             previous_source = period_sources.get(bundle.period_key)

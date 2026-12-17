@@ -218,7 +218,8 @@ export async function apiFetch(input: string, init: RequestInit = {}) {
       const renewed = await refreshGuestSession();
       // A 401 occurs before any mutation. Only a stateless billing upload or
       // project listing may restart after the old guest workspace disappeared.
-      retry = Boolean(renewed.resumed) || (method === "POST" && input === "/api/vzev/invoices")
+      retry = Boolean(renewed.resumed) || (method === "POST"
+        && (input === "/api/vzev/invoices" || input === "/api/vzev/invoices/preview"))
         || (method === "GET" && input === "/api/projects");
     }
     if (retry) {
