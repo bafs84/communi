@@ -184,6 +184,10 @@ def _role_issues(meters: list[Meter]) -> list[str]:
     return issues
 
 
+def _quarters(count: int) -> str:
+    return "1 Viertelstunde" if count == 1 else f"{count} Viertelstunden"
+
+
 def _suggest_exclusion(meters: list[Meter]) -> None:
     """Only suggest a single unaccounted load if removing it closes every comparable slot."""
     if _role_issues(meters):
@@ -201,8 +205,8 @@ def _suggest_exclusion(meters: list[Meter]) -> None:
     if len(matching) == 1 and sum(m.role == "consumer" for m in active) > 1:
         meter = matching[0]
         meter.role = "exclude"
-        meter.note = (f"Die Abweichung entspricht in allen {len(signed)} vergleichbaren Viertelstunden "
-                      "diesem Verbrauch. Ausschluss bitte prüfen.")
+        meter.note = ("Die Abweichung entspricht durchgehend diesem Verbrauch "
+                      f"({_quarters(len(signed))} verglichen). Ausschluss bitte prüfen.")
 
 
 def _load_meters(files: Sequence[InvoiceSource], roles: Any) -> list[Meter]:
@@ -300,9 +304,9 @@ def _reconcile(period: pd.Period, meters: list[Meter]) -> Month:
     missing = diff.isna()
     mismatch = diff > EPSILON
     if missing.any():
-        errors.append(f"{int(missing.sum())} Viertelstunden mit fehlenden Energiewerten.")
+        errors.append(f"In {_quarters(int(missing.sum()))} fehlen Energiewerte.")
     if mismatch.any():
-        errors.append(f"{int(mismatch.sum())} Viertelstunden mit abweichender Bilanz "
+        errors.append(f"Die Bilanz weicht in {_quarters(int(mismatch.sum()))} ab "
                       f"(maximal {diff.max():.6g} kWh).")
 
     missing_by_meter = {}
@@ -319,7 +323,7 @@ def _reconcile(period: pd.Period, meters: list[Meter]) -> Month:
         gaps = q.isna().any(axis=1)
         if gaps.any():
             bad |= gaps
-            errors.append(f"{int(gaps.sum())} Viertelstunden mit fehlender Blindenergie.")
+            errors.append(f"In {_quarters(int(gaps.sum()))} fehlt die Blindenergie.")
         if grid.key in q and reactive:
             qdiff = q[grid.key] - q[[m.key for m in reactive]].sum(axis=1, skipna=False)
             q_errors = qdiff.abs() > 0.00001
@@ -338,7 +342,7 @@ def _reconcile(period: pd.Period, meters: list[Meter]) -> Month:
             bad |= delta > EPSILON
             errors.append("Die Überschuss-Kontrollmessung stimmt nicht mit der Einspeisung überein.")
         elif delta.notna().any():
-            warnings.append(f"Überschuss in {delta.count()} Intervallen identisch. Nur die Netzeinspeisung zählt.")
+            warnings.append(f"Überschuss in {_quarters(int(delta.count()))} identisch. Nur die Netzeinspeisung zählt.")
 
     if energy[export.key].sum() > 0 and select_feed_in_tariff(
         period_start=period.start_time.isoformat()

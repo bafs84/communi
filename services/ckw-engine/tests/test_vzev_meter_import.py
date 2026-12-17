@@ -74,6 +74,7 @@ def test_role_suggestions_exclude_extra_load_and_zero_meter_but_require_confirma
         "consumer", "grid_import", "production", "grid_export", "export_check", "exclude", "exclude",
     ]
     assert "Abweichung" in response["meters"][5]["note"]
+    assert "4 Viertelstunden verglichen" in response["meters"][5]["note"]
     assert "Nullwerte" in response["meters"][6]["note"]
     assert response["months"][0]["compared"] == 8
     assert not response["months"][0]["eligible"]
@@ -149,8 +150,10 @@ def test_incomplete_or_inconsistent_month_is_never_invoiced(fault):
     if fault == "missing":
         assert month["compared"] == 2879
         assert month["firstProblem"] == "2026-11-01T01:15:00"
+        assert "In 1 Viertelstunde fehlen Energiewerte." in month["errors"]
     if fault == "mismatch":
         assert month["mismatches"] == 1
+        assert "in 1 Viertelstunde ab" in month["errors"][0]
     with pytest.raises(ValueError, match="unvollständig"):
         review.selected(confirm(result, "2026-11"))
 

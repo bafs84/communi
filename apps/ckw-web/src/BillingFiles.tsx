@@ -9,6 +9,10 @@ import {
 const energy = new Intl.NumberFormat("de-CH", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 const monthName = new Intl.DateTimeFormat("de-CH", { year: "numeric", month: "long", timeZone: "UTC" });
 
+function monthLabel(period: string) {
+  return monthName.format(new Date(period + "-01T00:00:00Z"));
+}
+
 function shortDate(stamp: string) {
   return stamp.slice(0, 10).split("-").reverse().join(".") + " " + stamp.slice(11, 16);
 }
@@ -31,6 +35,7 @@ export function BillingFiles({ busy, onChoose, onReady }: Props) {
   const changed = preview?.meters.some((meter) => roles[meter.id] !== meter.role);
   const participants = preview?.meters.filter((meter) => ["consumer", "auxiliary"].includes(meter.role)) ?? [];
   const excluded = preview?.meters.filter((meter) => meter.role === "exclude") ?? [];
+  const invoiceCount = participants.length * periods.length;
 
   function resetConfirmation() {
     setConfirmed(false);
@@ -166,8 +171,8 @@ export function BillingFiles({ busy, onChoose, onReady }: Props) {
                         setPeriods(event.target.checked
                           ? [...periods, month.period] : periods.filter((p) => p !== month.period));
                       }} />
-                    <strong>{monthName.format(new Date(month.period + "-01T00:00:00Z"))}</strong>
-                    <span>{month.eligible ? "Auswählbar" : "Gesperrt"}</span>
+                    <strong>{monthLabel(month.period)}</strong>
+                    <span>{!month.eligible ? "Gesperrt" : periods.includes(month.period) ? "Ausgewählt" : "Auswählbar"}</span>
                   </label>
                   <p>{month.compared} von {month.expected} Viertelstunden verglichen
                     {month.firstProblem && ` · Erste Lücke oder Abweichung am ${shortDate(month.firstProblem)}`}</p>
@@ -189,19 +194,22 @@ export function BillingFiles({ busy, onChoose, onReady }: Props) {
               {readyForConfirmation(preview, roles, periods) && (
                 <div className="meterDecision">
                   <h3>3. Zuordnung bestätigen</h3>
+                  <p id="billing-count" role="status" aria-atomic="true">
+                    <strong>{periods.length} {periods.length === 1 ? "Monat" : "Monate"} ·{" "}
+                      {invoiceCount} {invoiceCount === 1 ? "Rechnung" : "Rechnungen"}</strong>
+                    {" · "}{preview.months.filter((month) => periods.includes(month.period))
+                      .map((month) => monthLabel(month.period)).join(", ")}
+                  </p>
                   <p><strong>Je eine Rechnung pro Monat erhalten</strong> {participants.map((m) => m.contract).join(", ")}.</p>
                   {excluded.length > 0 && <p><strong>Ausgeschlossen bleiben</strong> {excluded.map((m) => m.contract).join(", ")}.</p>}
                   <p>Bei der Erstellung werden alle ausgewählten Originaldateien inklusive der ausgeschlossenen
                     Zählpunkte im Abrechnungsprojekt abgelegt. Für Gäste gilt die Dauer der Gastsitzung.</p>
                   <label className="meterConfirm">
-                    <input type="checkbox" checked={confirmed} onChange={(event) => {
+                    <input type="checkbox" checked={confirmed} aria-describedby="billing-count" onChange={(event) => {
                       setConfirmed(event.target.checked);
                       onReady(event.target.checked ? { files, meterImport: { roles, periods, confirmed: true } } : null);
                     }} />
-                    <span>Ich habe die Zählpunkte und Hinweise geprüft und bestätige diese Zuordnung für
-                      {periods.length === 1 ? " einen Monat" : ` ${periods.length} Monate`}
-                      {" "}({participants.length * periods.length} {participants.length * periods.length === 1 ? "Rechnung" : "Rechnungen"}).
-                    </span>
+                    <span>Ich habe die Zählpunkte und Hinweise geprüft und bestätige die Zuordnung für die ausgewählten Monate.</span>
                   </label>
                 </div>
               )}
